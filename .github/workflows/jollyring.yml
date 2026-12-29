@@ -1,0 +1,75 @@
+# Jollyring (private repo Kdaniel-prog/jollyring). Signed with Apple's cloud signing and sent to App Store Connect;
+# a compile check only when "upload" is off or the ASC_KEY, ASC_KEY_ID, ASC_ISSUER secrets are missing.
+# kind STORE: the App Store build with the purchase, every language in VOICES must be recorded.
+# kind TRYOUT: technical TestFlight try-out, everything open without a purchase.
+# Build number: 1000 + this workflow's run number (Codemagic used 200 + its build number, all below 1000), or "build".
+name: jollyring
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: "Branch, tag or commit of the app", default: review-fix }
+      upload: { description: "Sign and upload to App Store Connect", type: boolean, default: true }
+      kind: { description: "STORE (with the purchase) or TRYOUT", type: choice, options: [STORE, TRYOUT], default: STORE }
+      voices: { description: "Languages in the app, separated by spaces", default: "en" }
+      build: { description: "Build number (empty: 1000 + run number)", default: "" }
+permissions: { contents: read }
+concurrency: { group: jollyring, cancel-in-progress: false }
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      FLAGS: ${{ inputs.kind }}
+      VOICES: ${{ inputs.voices }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: ab, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with:
+          repository: Kdaniel-prog/jollyring
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.DEPLOY_KEY_JOLLYRING }}
+          persist-credentials: false
+          path: app
+      - id: mode
+        name: Mode
+        env:
+          UPLOAD: ${{ inputs.upload }}
+          BUILD_IN: ${{ inputs.build }}
+          OFFSET: 1000
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER }}
+        run: bash ab/ci/mode.sh
+      - name: Xcode 26.6
+        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - name: Every sentence is recorded, in every language that is in the app
+        if: inputs.kind == 'STORE'
+        working-directory: app
+        run: python3 tools/check_voices.py $VOICES
+      - name: Project
+        working-directory: app
+        run: |
+          set -e
+          [[ "$VOICES" =~ ^[a-zA-Z\ -]+$ ]] || { echo "error: voices are language codes separated by spaces"; exit 1; }
+          for l in $VOICES; do test -s "Resources/Voices/$l.pack" && test -s "Resources/Voices/$l.json" || { echo "error: no recordings for $l"; exit 1; }; done
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install -q xcodegen && xcodegen -q
+      - name: Santa's shader
+        working-directory: app
+        run: swift tools/check_shader.swift
+      - name: Archive, not signed yet
+        working-directory: app
+        run: |
+          set -e
+          # Signed only at the export, by Apple's cloud signing. The app has no entitlements and no frameworks of its own.
+          bash ../ab/ci/xc.sh archive -project Jollyring.xcodeproj -scheme Jollyring -destination 'generic/platform=iOS' -archivePath out/Jollyring.xcarchive \
+            CURRENT_PROJECT_VERSION="$BUILD" COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO SWIFT_ACTIVE_COMPILATION_CONDITIONS="$FLAGS"
+          app=out/Jollyring.xcarchive/Products/Applications/Jollyring.app; du -sh "$app"
+          if strings "$app/Jollyring" | grep -q DemoVoice; then echo "error: demo data in the release build"; exit 1; fi
+      - name: Sign and upload
+        if: steps.mode.outputs.sign == 'yes'
+        env:
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER }}
+        run: bash ab/ci/export.sh app/out/Jollyring.xcarchive upload "$RUNNER_TEMP/upload"

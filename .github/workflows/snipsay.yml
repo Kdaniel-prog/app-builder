@@ -1,0 +1,62 @@
+# Snipsay (private repo Kdaniel-prog/snipsay). Signed with Apple's cloud signing and sent to App Store Connect;
+# a compile check only when "upload" is off or the ASC_KEY, ASC_KEY_ID, ASC_ISSUER secrets are missing.
+# Build number: 1000 + this workflow's run number (all earlier uploads were below 1000), or the "build" input.
+name: snipsay
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: "Branch, tag or commit of the app", default: v1.1 }
+      upload: { description: "Sign and upload to App Store Connect", type: boolean, default: true }
+      build: { description: "Build number (empty: 1000 + run number)", default: "" }
+permissions: { contents: read }
+concurrency: { group: snipsay, cancel-in-progress: false }
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: ab, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with:
+          repository: Kdaniel-prog/snipsay
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.DEPLOY_KEY_SNIPSAY }}
+          persist-credentials: false
+          path: app
+      - id: mode
+        name: Mode
+        env:
+          UPLOAD: ${{ inputs.upload }}
+          BUILD_IN: ${{ inputs.build }}
+          OFFSET: 1000
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER }}
+        run: bash ab/ci/mode.sh
+      - name: Xcode 26.6
+        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - name: Project
+        working-directory: app
+        run: |
+          set -e
+          python3 tools/check_texts.py
+          bash tools/model.sh
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install -q xcodegen && xcodegen -q
+      - name: Archive, not signed yet
+        working-directory: app
+        run: |
+          set -e
+          # Signed only at the export, by Apple's cloud signing: every build machine would want a new development certificate.
+          bash ../ab/ci/xc.sh archive -project Snipsay.xcodeproj -scheme Snipsay -destination 'generic/platform=iOS' \
+            -archivePath out/Snipsay.xcarchive CURRENT_PROJECT_VERSION="$BUILD" COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO
+          # The export signs a bundled framework again only if the app around it has a signature.
+          app=out/Snipsay.xcarchive/Products/Applications/Snipsay.app
+          for code in "$app"/Frameworks/*.framework "$app"; do [ ! -e "$code" ] || codesign -f -s - "$code"; done
+      - name: Sign and upload
+        if: steps.mode.outputs.sign == 'yes'
+        env:
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER }}
+        run: bash ab/ci/export.sh app/out/Snipsay.xcarchive upload "$RUNNER_TEMP/upload"

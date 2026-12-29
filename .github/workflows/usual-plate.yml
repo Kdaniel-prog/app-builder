@@ -1,0 +1,77 @@
+# Usual Plate (private repo Kdaniel-prog/usual-plate). Signed with Apple's cloud signing and sent to App Store Connect;
+# a compile check only when "upload" is off or the ASC_KEY, ASC_KEY_ID, ASC_ISSUER secrets are missing.
+# Before the first signed build the app group group.com.kiszel.usualplate has to exist (docs/STORE.md of the app).
+# Build number: 1000 + this workflow's run number (all earlier uploads were below 1000), or the "build" input.
+name: usual-plate
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: "Branch, tag or commit of the app", default: full }
+      upload: { description: "Sign and upload to App Store Connect", type: boolean, default: true }
+      build: { description: "Build number (empty: 1000 + run number)", default: "" }
+permissions: { contents: read }
+concurrency: { group: usual-plate, cancel-in-progress: false }
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: ab, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with:
+          repository: Kdaniel-prog/usual-plate
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.DEPLOY_KEY_USUAL_PLATE }}
+          persist-credentials: false
+          path: app
+      - id: mode
+        name: Mode
+        env:
+          UPLOAD: ${{ inputs.upload }}
+          BUILD_IN: ${{ inputs.build }}
+          OFFSET: 1000
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER }}
+        run: bash ab/ci/mode.sh
+      - name: Xcode 26.6
+        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - name: Project
+        working-directory: app
+        run: |
+          set -e
+          python3 tools/check.py && node tools/rules_test.js && HOMEBREW_NO_AUTO_UPDATE=1 brew install -q xcodegen && xcodegen -q
+          # The picture model has to be compiled, not copied.
+          python3 - <<'P'
+          text = open("UsualPlate.xcodeproj/project.pbxproj").read()
+          assert "PlateEyes.mlpackage in Sources" in text and "PlateEyes.mlpackage in Resources" not in text, "PlateEyes.mlpackage is in the wrong build phase"
+          P
+      - name: Archive, not signed yet
+        working-directory: app
+        run: |
+          set -eo pipefail
+          # Signed only at the export, by Apple's cloud signing: every build machine would want a new development certificate.
+          bash ../ab/ci/xc.sh archive -project UsualPlate.xcodeproj -scheme UsualPlate -destination 'generic/platform=iOS' -archivePath out/UsualPlate.xcarchive \
+            CURRENT_PROJECT_VERSION="$BUILD" COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO
+          app=out/UsualPlate.xcarchive/Products/Applications/UsualPlate.app
+          du -sh "$app"; ls -d "$app/PlugIns/UsualPlateWidget.appex" "$app/PlateEyes.mlmodelc" >/dev/null
+          if strings "$app/UsualPlate" | grep -q "Haferkekse mit Vollkorn"; then echo "error: demo data in the release build"; exit 1; fi
+          # The export takes the entitlements over from the signature it finds, so this Mac signs first, from the inside out.
+          bash tools/entitlements.sh sign "$app" > /dev/null
+          bash tools/entitlements.sh check "$app" > /dev/null
+      - name: Sign, check and upload
+        if: steps.mode.outputs.sign == 'yes'
+        working-directory: app
+        env:
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER }}
+        run: |
+          set -eo pipefail
+          # First to a file on this runner: what Apple's certificate signed has to keep every entitlement. Only then to the store.
+          bash ../ab/ci/export.sh out/UsualPlate.xcarchive export "$RUNNER_TEMP/export"
+          rm -rf "$RUNNER_TEMP/ipa"; unzip -q "$RUNNER_TEMP"/export/*.ipa -d "$RUNNER_TEMP/ipa"
+          bash tools/entitlements.sh check "$RUNNER_TEMP/ipa/Payload/UsualPlate.app" > /dev/null
+          rm -rf "$RUNNER_TEMP/export" "$RUNNER_TEMP/ipa"
+          bash ../ab/ci/export.sh out/UsualPlate.xcarchive upload "$RUNNER_TEMP/upload"

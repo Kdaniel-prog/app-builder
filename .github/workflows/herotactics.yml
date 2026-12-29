@@ -1,0 +1,97 @@
+# HeroTactics (private repo Kdaniel-prog/herotactics-ios): LOVE 11.5 + project.rb; the game itself, HeroTactics.love, is an
+# asset of that repo's release "game". A deploy key cannot read releases, so the secret GAME_TOKEN (a fine-grained token,
+# Contents: read-only, on herotactics-ios only) fetches it. Without GAME_TOKEN a tiny placeholder game is built in
+# instead: enough for a compile check, never uploaded. The game file is never printed or kept as an artifact.
+# Signed with Apple's cloud signing and sent to App Store Connect; a compile check only when "upload" is off or the
+# ASC_KEY, ASC_KEY_ID, ASC_ISSUER secrets are missing.
+# Build number: 1000 + this workflow's run number (the earlier uploads were GitHub run numbers below 20), or "build".
+name: herotactics
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: "Branch, tag or commit of herotactics-ios", default: main }
+      upload: { description: "Sign and upload to App Store Connect", type: boolean, default: true }
+      ads: { description: "test (TestFlight) or live (review)", type: choice, options: [test, live], default: test }
+      version: { description: "Version shown in the App Store", default: "1.0" }
+      build: { description: "Build number (empty: 1000 + run number)", default: "" }
+permissions: { contents: read }
+concurrency: { group: herotactics, cancel-in-progress: false }
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ inputs.version }}
+      HT_BUNDLE_ID: com.herotactics.app
+      HT_TEAM: 3T3T788F3D
+      HT_ADMOB_APP: ca-app-pub-7548318527582806~3452716612
+      HT_ADMOB_REWARDED: ${{ inputs.ads == 'live' && 'ca-app-pub-7548318527582806/7172469777' || 'ca-app-pub-3940256099942544/1712485313' }}
+      HT_ADMOB_INTERSTITIAL: ${{ inputs.ads == 'live' && 'ca-app-pub-7548318527582806/9704777112' || 'ca-app-pub-3940256099942544/4411468910' }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: ab, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with:
+          repository: Kdaniel-prog/herotactics-ios
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.DEPLOY_KEY_HEROTACTICS_IOS }}
+          persist-credentials: false
+          path: app
+      - id: mode
+        name: Mode
+        env:
+          UPLOAD: ${{ inputs.upload }}
+          BUILD_IN: ${{ inputs.build }}
+          OFFSET: 1000
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER }}
+        run: bash ab/ci/mode.sh
+      - name: Xcode 26.6
+        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - name: Fetch LOVE and the game
+        working-directory: app
+        env:
+          GAME_TOKEN: ${{ secrets.GAME_TOKEN }}
+          SIGN: ${{ steps.mode.outputs.sign }}
+        run: |
+          set -eo pipefail
+          [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || { echo "error: the version looks like 1.0 or 1.0.1"; exit 1; }
+          if [ -n "$GAME_TOKEN" ]; then
+            GH_TOKEN="$GAME_TOKEN" gh release download game -R Kdaniel-prog/herotactics-ios -p HeroTactics.love
+            echo "the real game: $(( $(stat -f %z HeroTactics.love) / 1048576 )) MB"
+          elif [ "$SIGN" = yes ]; then
+            echo "error: the secret GAME_TOKEN is missing, so the real game cannot be fetched for a store build"; exit 1
+          else
+            echo "::warning::No GAME_TOKEN: a placeholder game, compile check only."
+            mkdir -p "$RUNNER_TEMP/placeholder"
+            echo 'function love.draw() love.graphics.print("placeholder", 20, 20) end' > "$RUNNER_TEMP/placeholder/main.lua"
+            (cd "$RUNNER_TEMP/placeholder" && zip -q "$GITHUB_WORKSPACE/app/HeroTactics.love" main.lua)
+          fi
+          for f in ios-source apple-libraries; do curl -fsSLO "https://github.com/love2d/love/releases/download/11.5/love-11.5-$f.zip"; done
+          echo "8a72a3239a4ae7092aa5087c86e5cb2dfc6ce808b1c189e2d4ea1b91db6cb035  love-11.5-ios-source.zip" | shasum -a 256 -c
+          echo "34b359cf82460fec08d04d85b2d7e8e26c9d5f0f60a921facb3ad8163c728036  love-11.5-apple-libraries.zip" | shasum -a 256 -c
+          unzip -q love-11.5-ios-source.zip && unzip -q love-11.5-apple-libraries.zip
+          rm -rf love-11.5-ios-source/platform/xcode/ios/libraries
+          cp -R love-apple-dependencies/iOS/libraries love-11.5-ios-source/platform/xcode/ios/libraries
+          gem list -i xcodeproj >/dev/null || gem install xcodeproj --no-document
+          ruby project.rb love-11.5-ios-source HeroTactics.love "$VERSION" "$BUILD"
+      - name: Archive, not signed yet
+        working-directory: app/love-11.5-ios-source/platform/xcode
+        run: |
+          set -eo pipefail
+          config=$(ruby -rxcodeproj -e 'n = Xcodeproj::Project.open("love.xcodeproj").targets.find { |t| t.name == "love-ios" }.build_configurations.map(&:name); puts n.include?("Distribution") ? "Distribution" : "Release"')
+          # Signed only at the export, by Apple's cloud signing: every build machine would want a new development certificate.
+          bash "$GITHUB_WORKSPACE/ab/ci/xc.sh" archive -project love.xcodeproj -scheme love-ios -configuration "$config" -destination 'generic/platform=iOS' \
+            -archivePath out/HeroTactics.xcarchive COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO
+          app=out/HeroTactics.xcarchive/Products/Applications/HeroTactics.app
+          nm -gU "$app/HeroTactics" | grep -c ' _HT_'
+          # Google's frameworks arrive with Google's signature; the export signs again only what the app itself has signed.
+          for code in "$app"/Frameworks/*.framework "$app"; do [ ! -e "$code" ] || codesign -f -s - "$code"; done
+      - name: Sign and upload
+        if: steps.mode.outputs.sign == 'yes'
+        env:
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER }}
+        run: bash ab/ci/export.sh app/love-11.5-ios-source/platform/xcode/out/HeroTactics.xcarchive upload "$RUNNER_TEMP/upload"
