@@ -1,0 +1,11 @@
+# Tiny check that public-repo jobs run on this account.
+name: hello
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  hello:
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - run: sw_vers; ls /Applications | grep -i xcode
