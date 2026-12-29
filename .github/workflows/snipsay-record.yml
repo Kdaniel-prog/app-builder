@@ -6,7 +6,7 @@ on:
     inputs:
       ref: { description: "Branch, tag or commit of the app", default: main }
 permissions: { contents: read }
-concurrency: { group: snipsay, cancel-in-progress: false }
+concurrency: { group: snipsay-record, cancel-in-progress: false }
 jobs:
   record:
     runs-on: macos-26
