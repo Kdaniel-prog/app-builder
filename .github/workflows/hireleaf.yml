@@ -7,6 +7,7 @@ on:
     inputs:
       ref: { description: "Branch, tag or commit of the app", default: automatic }
       upload: { description: "Sign and upload to App Store Connect", type: boolean, default: true }
+      sign_check: { description: "With upload off: sign on the runner only, then delete (checks signing)", type: boolean, default: false }
       build: { description: "Build number (empty: 1000 + run number)", default: "" }
 permissions: { contents: read }
 concurrency: { group: hireleaf, cancel-in-progress: false }
@@ -28,6 +29,7 @@ jobs:
         name: Mode
         env:
           UPLOAD: ${{ inputs.upload }}
+          SIGN_CHECK: ${{ inputs.sign_check }}
           BUILD_IN: ${{ inputs.build }}
           OFFSET: 1000
           ASC_KEY: ${{ secrets.ASC_KEY }}
@@ -56,3 +58,15 @@ jobs:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER: ${{ secrets.ASC_ISSUER }}
         run: bash ab/ci/export.sh app/out/Hireleaf.xcarchive upload "$RUNNER_TEMP/upload"
+      - name: Sign check, nothing uploaded
+        if: steps.mode.outputs.check == 'yes'
+        env:
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER }}
+        run: |
+          set -eo pipefail
+          trap 'rm -rf "$RUNNER_TEMP/check"' EXIT
+          bash ab/ci/export.sh app/out/Hireleaf.xcarchive export "$RUNNER_TEMP/check"
+          ipa=$(ls "$RUNNER_TEMP"/check/*.ipa)
+          echo "signed .ipa made on the runner ($(( $(stat -f %z "$ipa") / 1048576 )) MB); it is deleted now"
