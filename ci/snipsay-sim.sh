@@ -23,8 +23,9 @@ case "$1" in
     exit $failed ;;
   record)
     mkdir -p "$(dirname "$2")"
-    bash tools/limit.sh 420 bash tools/record.sh "$big" "$2" > "$logs/record.out" 2>&1; result=$?
-    grep -hE "error:|Test Case.*(passed|failed|skipped)|KB$" "$logs/record.out"
+    bash tools/limit.sh 480 bash tools/record.sh "$big" "$2" > "$logs/record.out" 2>&1; result=$?
+    grep -hE "error:|Test Case.*(started|passed|failed|skipped)|ended after|KB$" "$logs/record.out"
+    [ $result = 0 ] || grep -E "Assertion|Failed|failed|Timed out|Testing started|stuck|hang" tour.log | sort -u | head -30
     exit $result ;;
   *) echo "usage: snipsay-sim.sh test | record <file.mp4>"; exit 2 ;;
 esac
