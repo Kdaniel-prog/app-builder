@@ -1,7 +1,6 @@
-# HeroTactics (private repo Kdaniel-prog/herotactics-ios): LOVE 11.5 + project.rb; the game itself, HeroTactics.love, is an
-# asset of that repo's release "game". A deploy key cannot read releases, so the secret GAME_TOKEN (a fine-grained token,
-# Contents: read-only, on herotactics-ios only) fetches it. Without GAME_TOKEN a tiny placeholder game is built in
-# instead: enough for a compile check, never uploaded. The game file is never printed or kept as an artifact.
+# HeroTactics (private repos Kdaniel-prog/herotactics-ios: LOVE 11.5 shell + project.rb, and Kdaniel-prog/herotactics-game:
+# the game source). Both are cloned with read-only deploy keys; HeroTactics.love is packed on the runner from the game's
+# src/ with tools/make_love.py (reproducible, prints its SHA-256). The game file is never printed or kept as an artifact.
 # Signed with Apple's cloud signing and sent to App Store Connect; a compile check only when "upload" is off or the
 # ASC_KEY, ASC_KEY_ID, ASC_ISSUER secrets are missing.
 # Build number: 1000 + this workflow's run number (the earlier uploads were GitHub run numbers below 20), or "build".
@@ -10,10 +9,11 @@ on:
   workflow_dispatch:
     inputs:
       ref: { description: "Branch, tag or commit of herotactics-ios", default: main }
+      game_ref: { description: "Branch, tag or commit of herotactics-game", default: main }
       upload: { description: "Sign and upload to App Store Connect", type: boolean, default: true }
       sign_check: { description: "With upload off: sign on the runner only, then delete (checks signing)", type: boolean, default: false }
-      ads: { description: "test (TestFlight) or live (review)", type: choice, options: [test, live], default: test }
-      version: { description: "Version shown in the App Store", default: "1.0" }
+      ads: { description: "test (TestFlight) or live (review)", type: choice, options: [test, live], default: live }
+      version: { description: "Version shown in the App Store", default: "1.1" }
       build: { description: "Build number (empty: 1000 + run number)", default: "" }
 permissions: { contents: read }
 concurrency: { group: herotactics, cancel-in-progress: false }
@@ -38,6 +38,13 @@ jobs:
           ssh-key: ${{ secrets.DEPLOY_KEY_HEROTACTICS_IOS }}
           persist-credentials: false
           path: app
+      - uses: actions/checkout@v4
+        with:
+          repository: Kdaniel-prog/herotactics-game
+          ref: ${{ inputs.game_ref }}
+          ssh-key: ${{ secrets.DEPLOY_KEY_HEROTACTICS_GAME }}
+          persist-credentials: false
+          path: game
       - id: mode
         name: Mode
         env:
@@ -51,25 +58,12 @@ jobs:
         run: bash ab/ci/mode.sh
       - name: Xcode 26.6
         run: sudo xcode-select -s /Applications/Xcode_26.6.app
-      - name: Fetch LOVE and the game
+      - name: Pack the game, fetch LOVE
         working-directory: app
-        env:
-          GAME_TOKEN: ${{ secrets.GAME_TOKEN }}
-          SIGN: ${{ steps.mode.outputs.sign }}
         run: |
           set -eo pipefail
           [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || { echo "error: the version looks like 1.0 or 1.0.1"; exit 1; }
-          if [ -n "$GAME_TOKEN" ]; then
-            GH_TOKEN="$GAME_TOKEN" gh release download game -R Kdaniel-prog/herotactics-ios -p HeroTactics.love
-            echo "the real game: $(( $(stat -f %z HeroTactics.love) / 1048576 )) MB"
-          elif [ "$SIGN" = yes ]; then
-            echo "error: the secret GAME_TOKEN is missing, so the real game cannot be fetched for a store build"; exit 1
-          else
-            echo "::warning::No GAME_TOKEN: a placeholder game, compile check only."
-            mkdir -p "$RUNNER_TEMP/placeholder"
-            echo 'function love.draw() love.graphics.print("placeholder", 20, 20) end' > "$RUNNER_TEMP/placeholder/main.lua"
-            (cd "$RUNNER_TEMP/placeholder" && zip -q "$GITHUB_WORKSPACE/app/HeroTactics.love" main.lua)
-          fi
+          python3 "$GITHUB_WORKSPACE/game/tools/make_love.py" HeroTactics.love
           for f in ios-source apple-libraries; do curl -fsSLO "https://github.com/love2d/love/releases/download/11.5/love-11.5-$f.zip"; done
           echo "8a72a3239a4ae7092aa5087c86e5cb2dfc6ce808b1c189e2d4ea1b91db6cb035  love-11.5-ios-source.zip" | shasum -a 256 -c
           echo "34b359cf82460fec08d04d85b2d7e8e26c9d5f0f60a921facb3ad8163c728036  love-11.5-apple-libraries.zip" | shasum -a 256 -c
