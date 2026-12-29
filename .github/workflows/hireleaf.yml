@@ -5,16 +5,17 @@ name: hireleaf
 on:
   workflow_dispatch:
     inputs:
-      ref: { description: "Branch, tag or commit of the app", default: automatic }
+      ref: { description: "Branch, tag or commit of the app", default: main }
       upload: { description: "Sign and upload to App Store Connect", type: boolean, default: true }
       sign_check: { description: "With upload off: sign on the runner only, then delete (checks signing)", type: boolean, default: false }
       build: { description: "Build number (empty: 1000 + run number)", default: "" }
+      tests: { description: "Tests on the simulator", type: choice, options: [all, unit, none], default: all }
 permissions: { contents: read }
 concurrency: { group: hireleaf, cancel-in-progress: false }
 jobs:
   build:
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with: { path: ab, persist-credentials: false }
@@ -41,6 +42,18 @@ jobs:
       - name: Project
         working-directory: app
         run: HOMEBREW_NO_AUTO_UPDATE=1 brew install -q xcodegen && xcodegen -q
+      - name: Tests on the simulator
+        if: inputs.tests != 'none'
+        working-directory: app
+        env:
+          TESTS: ${{ inputs.tests }}
+        run: |
+          set -e
+          sim=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')))")
+          xcrun simctl bootstatus "$sim" -b > /dev/null
+          only=$([ "$TESTS" = unit ] && echo "-only-testing:HireleafTests" || true)
+          bash ../ab/ci/xc.sh test -project Hireleaf.xcodeproj -scheme Hireleaf -destination "id=$sim" $only -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 600 \
+            COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO
       - name: Archive, not signed yet
         working-directory: app
         run: |
