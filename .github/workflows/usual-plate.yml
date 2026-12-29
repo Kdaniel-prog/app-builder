@@ -61,9 +61,17 @@ jobs:
           sim=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone 1[67] Pro Max \([0-9A-F-]{36}\)' | grep -oE '[0-9A-F-]{36}')
           [ -n "$sim" ] || { echo "error: no simulator"; exit 1; }
           only=(-only-testing:UsualPlateTests); [ "$TESTS" = unit ] || only+=(-only-testing:UsualPlateUITests)
-          bash ../ab/ci/xc.sh test -project UsualPlate.xcodeproj -scheme UsualPlate -destination "id=$sim" "${only[@]}" \
+          bash ../ab/ci/xc.sh test -project UsualPlate.xcodeproj -scheme UsualPlate -destination "id=$sim" "${only[@]}" -resultBundlePath "$RUNNER_TEMP/tests.xcresult" \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 60 -maximum-test-execution-time-allowance 180 \
             ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
+      - name: Screens of the failed tests
+        if: failure() && inputs.tests == 'all'
+        run: |
+          xcrun xcresulttool export attachments --only-failures --path "$RUNNER_TEMP/tests.xcresult" --output-path "$RUNNER_TEMP/failed" >/dev/null 2>&1 || true
+          find "$RUNNER_TEMP/failed" -name "*.mp4" -delete 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: failure() && inputs.tests == 'all'
+        with: { name: failed-tests, path: "${{ runner.temp }}/failed", retention-days: 1, if-no-files-found: ignore }
       - name: Archive, not signed yet
         working-directory: app
         run: |
