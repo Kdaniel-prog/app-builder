@@ -7,18 +7,19 @@ name: jollyring
 on:
   workflow_dispatch:
     inputs:
-      ref: { description: "Branch, tag or commit of the app", default: review-fix }
+      ref: { description: "Branch, tag or commit of the app", default: main }
       upload: { description: "Sign and upload to App Store Connect", type: boolean, default: true }
       sign_check: { description: "With upload off: sign on the runner only, then delete (checks signing)", type: boolean, default: false }
       kind: { description: "STORE (with the purchase) or TRYOUT", type: choice, options: [STORE, TRYOUT], default: STORE }
       voices: { description: "Languages in the app, separated by spaces", default: "en" }
       build: { description: "Build number (empty: 1000 + run number)", default: "" }
+      tests: { description: "Tests on the simulator before the archive", type: choice, options: [none, unit, all], default: unit }
 permissions: { contents: read }
 concurrency: { group: jollyring, cancel-in-progress: false }
 jobs:
   build:
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       FLAGS: ${{ inputs.kind }}
       VOICES: ${{ inputs.voices }}
@@ -59,6 +60,16 @@ jobs:
       - name: Santa's shader
         working-directory: app
         run: swift tools/check_shader.swift
+      - name: Tests on the simulator
+        if: inputs.tests != 'none'
+        working-directory: app
+        env:
+          TESTS: ${{ inputs.tests }}
+        run: |
+          set -e
+          sim=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')))")
+          only=$([ "$TESTS" = unit ] && echo "-only-testing:JollyringTests" || true)
+          bash ../ab/ci/xc.sh test -project Jollyring.xcodeproj -scheme Jollyring -destination "id=$sim" $only COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO
       - name: Archive, not signed yet
         working-directory: app
         run: |
