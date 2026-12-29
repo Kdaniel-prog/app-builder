@@ -1,20 +1,22 @@
 # Snipsay (private repo Kdaniel-prog/snipsay). Signed with Apple's cloud signing and sent to App Store Connect;
 # a compile check only when "upload" is off or the ASC_KEY, ASC_KEY_ID, ASC_ISSUER secrets are missing.
+# The unit and screen tests run first in the simulator (input "test"); a failing test stops the upload.
 # Build number: 1000 + this workflow's run number (all earlier uploads were below 1000), or the "build" input.
 name: snipsay
 on:
   workflow_dispatch:
     inputs:
-      ref: { description: "Branch, tag or commit of the app", default: v1.1 }
+      ref: { description: "Branch, tag or commit of the app", default: main }
       upload: { description: "Sign and upload to App Store Connect", type: boolean, default: true }
       sign_check: { description: "With upload off: sign on the runner only, then delete (checks signing)", type: boolean, default: false }
       build: { description: "Build number (empty: 1000 + run number)", default: "" }
+      test: { description: "Run the unit and screen tests in the simulator first", type: boolean, default: true }
 permissions: { contents: read }
 concurrency: { group: snipsay, cancel-in-progress: false }
 jobs:
   build:
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
         with: { path: ab, persist-credentials: false }
@@ -45,6 +47,10 @@ jobs:
           python3 tools/check_texts.py
           bash tools/model.sh
           HOMEBREW_NO_AUTO_UPDATE=1 brew install -q xcodegen && xcodegen -q
+      - name: Tests in the simulator
+        if: inputs.test
+        working-directory: app
+        run: bash ../ab/ci/snipsay-sim.sh test
       - name: Archive, not signed yet
         working-directory: app
         run: |

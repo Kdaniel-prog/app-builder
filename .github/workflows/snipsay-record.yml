@@ -1,0 +1,41 @@
+# Snipsay: the screen recording for App Review. TourTests plays the main path in the simulator, tools/record.sh films it.
+# Only the .mp4 is kept, for a day, as the run's artifact: no app, no source.
+name: snipsay-record
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: "Branch, tag or commit of the app", default: main }
+permissions: { contents: read }
+concurrency: { group: snipsay, cancel-in-progress: false }
+jobs:
+  record:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: ab, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with:
+          repository: Kdaniel-prog/snipsay
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.DEPLOY_KEY_SNIPSAY }}
+          persist-credentials: false
+          path: app
+      - name: Xcode 26.6
+        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - name: Project
+        working-directory: app
+        run: |
+          set -e
+          bash tools/model.sh
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install -q xcodegen && xcodegen -q
+      - name: Record the tour
+        working-directory: app
+        run: bash ../ab/ci/snipsay-sim.sh record "$RUNNER_TEMP/video/snipsay-tour.mp4"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: snipsay-tour
+          path: ${{ runner.temp }}/video/snipsay-tour.mp4
+          retention-days: 1
+          if-no-files-found: warn
