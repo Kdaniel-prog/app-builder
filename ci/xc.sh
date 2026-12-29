@@ -9,6 +9,8 @@ if xcodebuild "$@" > "$log" 2>&1; then
 else
   echo "xcodebuild failed. Errors:"
   grep -E 'error:|fatal error' "$log" | sort -u | head -80
+  grep -E "Test Case .* failed|Testing failed|exceeded|Restarting after|crashed|timed out|Failing tests" -A3 "$log" | head -60
+  [ "$1" = test ] && { echo "--- end of the test log"; tail -30 "$log"; }
   grep -E '^\*\* .* FAILED \*\*' "$log"
   exit 1
 fi
