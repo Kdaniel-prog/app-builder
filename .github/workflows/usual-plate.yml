@@ -6,16 +6,17 @@ name: usual-plate
 on:
   workflow_dispatch:
     inputs:
-      ref: { description: "Branch, tag or commit of the app", default: full }
+      ref: { description: "Branch, tag or commit of the app", default: main }
       upload: { description: "Sign and upload to App Store Connect", type: boolean, default: true }
       sign_check: { description: "With upload off: sign on the runner only, then delete (checks signing)", type: boolean, default: false }
       build: { description: "Build number (empty: 1000 + run number)", default: "" }
+      tests: { description: "Tests on the simulator before the archive", type: choice, options: [none, unit, all], default: all }
 permissions: { contents: read }
 concurrency: { group: usual-plate, cancel-in-progress: false }
 jobs:
   build:
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with: { path: ab, persist-credentials: false }
@@ -49,6 +50,20 @@ jobs:
           text = open("UsualPlate.xcodeproj/project.pbxproj").read()
           assert "PlateEyes.mlpackage in Sources" in text and "PlateEyes.mlpackage in Resources" not in text, "PlateEyes.mlpackage is in the wrong build phase"
           P
+      - name: Tests on the simulator
+        if: inputs.tests != 'none'
+        working-directory: app
+        env:
+          TESTS: ${{ inputs.tests }}
+        run: |
+          set -e
+          # Signed for the simulator only, so that it knows the app group and Apple Health.
+          sim=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone 1[67] Pro Max \([0-9A-F-]{36}\)' | grep -oE '[0-9A-F-]{36}')
+          [ -n "$sim" ] || { echo "error: no simulator"; exit 1; }
+          only=(-only-testing:UsualPlateTests); [ "$TESTS" = unit ] || only+=(-only-testing:UsualPlateUITests)
+          bash ../ab/ci/xc.sh test -project UsualPlate.xcodeproj -scheme UsualPlate -destination "id=$sim" "${only[@]}" \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 60 -maximum-test-execution-time-allowance 180 \
+            ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
       - name: Archive, not signed yet
         working-directory: app
         run: |
