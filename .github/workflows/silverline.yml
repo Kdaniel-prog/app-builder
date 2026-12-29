@@ -1,0 +1,96 @@
+# Silverline Camera (private repo Kdaniel-prog/silverline). Signed with Apple's cloud signing and sent to App Store Connect;
+# a compile check only when "upload" is off or the ASC_KEY, ASC_KEY_ID, ASC_ISSUER secrets are missing.
+# The unit and UI tests run first in the simulator (input "test"); a failing test stops the upload.
+# Their screenshots are kept as the "pictures" artifact (pictures only, no logs: this repository is public).
+# Build number: 1000 + this workflow's run number, or the "build" input.
+name: silverline
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: "Branch, tag or commit of the app", default: main }
+      test: { description: "Run the unit and UI tests on the simulator first", type: boolean, default: true }
+      upload: { description: "Sign and upload to App Store Connect", type: boolean, default: true }
+      sign_check: { description: "With upload off: sign on the runner only, then delete (checks signing)", type: boolean, default: false }
+      build: { description: "Build number (empty: 1000 + run number)", default: "" }
+permissions: { contents: read }
+concurrency: { group: silverline, cancel-in-progress: false }
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: ab, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with:
+          repository: Kdaniel-prog/silverline
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.DEPLOY_KEY_SILVERLINE }}
+          persist-credentials: false
+          path: app
+      - id: mode
+        name: Mode
+        env:
+          UPLOAD: ${{ inputs.upload }}
+          SIGN_CHECK: ${{ inputs.sign_check }}
+          BUILD_IN: ${{ inputs.build }}
+          OFFSET: 1000
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER }}
+        run: bash ab/ci/mode.sh
+      - name: Xcode 26.6
+        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - name: Project
+        working-directory: app
+        run: python3 -X utf8 tools/check.py && HOMEBREW_NO_AUTO_UPDATE=1 brew install -q xcodegen && xcodegen -q
+      - name: Tests on the simulator
+        if: inputs.test
+        working-directory: app
+        run: |
+          set -eo pipefail
+          phone=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone 1[6-7] Pro \([0-9A-F-]{36}\)' | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl bootstatus "$phone" -b > /dev/null
+          bash ../ab/ci/xc.sh build-for-testing -project Silverline.xcodeproj -scheme Silverline -destination "id=$phone" \
+            -derivedDataPath out/test ARCHS=arm64 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO
+          bash ../ab/ci/xc.sh test-without-building -xctestrun out/test/Build/Products/*.xctestrun -destination "id=$phone" \
+            -resultBundlePath "$RUNNER_TEMP/tests.xcresult"
+      - name: Test pictures
+        if: ${{ !cancelled() && inputs.test }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/steps" pictures
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/tests.xcresult" --output-path "$RUNNER_TEMP/steps" > /dev/null 2>&1 || true
+          find "$RUNNER_TEMP/steps" -name '*.png' -exec cp {} pictures/ \; || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && inputs.test }}
+        with: { name: pictures, path: pictures/*.png, if-no-files-found: ignore }
+      - name: Archive, not signed yet
+        working-directory: app
+        run: |
+          set -e
+          # Signed only at the export, by Apple's cloud signing: every build machine would want a new development certificate.
+          bash ../ab/ci/xc.sh archive -project Silverline.xcodeproj -scheme Silverline -destination 'generic/platform=iOS' \
+            -archivePath out/Silverline.xcarchive CURRENT_PROJECT_VERSION="$BUILD" COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO
+          app=out/Silverline.xcarchive/Products/Applications/Silverline.app
+          ls "$app/default.metallib" "$app/natural.cube" "$app/warm200.cube" > /dev/null
+          if ls "$app" | grep -q "demo-scene"; then echo "error: demo pictures in the release build"; exit 1; fi
+          if strings "$app/Silverline" | grep -q "demo-scene"; then echo "error: demo code in the release build"; exit 1; fi
+      - name: Sign and upload
+        if: steps.mode.outputs.sign == 'yes'
+        env:
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER }}
+        run: bash ab/ci/export.sh app/out/Silverline.xcarchive upload "$RUNNER_TEMP/upload"
+      - name: Sign check, nothing uploaded
+        if: steps.mode.outputs.check == 'yes'
+        env:
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER }}
+        run: |
+          set -eo pipefail
+          trap 'rm -rf "$RUNNER_TEMP/check"' EXIT
+          bash ab/ci/export.sh app/out/Silverline.xcarchive export "$RUNNER_TEMP/check"
+          ipa=$(ls "$RUNNER_TEMP"/check/*.ipa)
+          echo "signed .ipa made on the runner ($(( $(stat -f %z "$ipa") / 1048576 )) MB); it is deleted now"
