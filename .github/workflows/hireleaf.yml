@@ -52,8 +52,19 @@ jobs:
           sim=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')))")
           xcrun simctl bootstatus "$sim" -b > /dev/null
           only=$([ "$TESTS" = unit ] && echo "-only-testing:HireleafTests" || true)
-          bash ../ab/ci/xc.sh test -project Hireleaf.xcodeproj -scheme Hireleaf -destination "id=$sim" $only -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 600 \
+          bash ../ab/ci/xc.sh test -project Hireleaf.xcodeproj -scheme Hireleaf -destination "id=$sim" $only -resultBundlePath "$RUNNER_TEMP/tests.xcresult" \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 600 \
             COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO
+      - name: Test pictures
+        if: ${{ !cancelled() && inputs.tests == 'all' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/steps" pictures
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/tests.xcresult" --output-path "$RUNNER_TEMP/steps" > /dev/null 2>&1 || true
+          find "$RUNNER_TEMP/steps" -name '*.png' -exec cp {} pictures/ \; || true
+          cp "$RUNNER_TEMP/steps/manifest.json" pictures/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && inputs.tests == 'all' }}
+        with: { name: pictures, path: pictures, retention-days: 3, if-no-files-found: ignore }
       - name: Archive, not signed yet
         working-directory: app
         run: |
@@ -64,13 +75,26 @@ jobs:
           app=out/Hireleaf.xcarchive/Products/Applications/Hireleaf.app
           if otool -L "$app/Hireleaf" | grep FoundationModels | grep -qv weak; then echo "error: the app would not start before iOS 26"; exit 1; fi
           if strings "$app/Hireleaf" | grep -q "Old Quay"; then echo "error: demo data in the release build"; exit 1; fi
+          # The export takes the entitlements over from the signature it finds, so this Mac signs first: iCloud key-value storage for the backup.
+          sed 's/$(TeamIdentifierPrefix)$(CFBundleIdentifier)/3T3T788F3D.com.kiszel.hireleaf/' Hireleaf.entitlements > "$RUNNER_TEMP/app.entitlements"
+          for code in "$app"/Frameworks/*; do [ ! -e "$code" ] || codesign -f -s - "$code"; done
+          codesign -f -s - --entitlements "$RUNNER_TEMP/app.entitlements" "$app"
+          codesign -d --entitlements - --xml "$app" 2>/dev/null | grep -q ubiquity-kvstore-identifier || { echo "error: no iCloud entitlement"; exit 1; }
       - name: Sign and upload
         if: steps.mode.outputs.sign == 'yes'
         env:
           ASC_KEY: ${{ secrets.ASC_KEY }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER: ${{ secrets.ASC_ISSUER }}
-        run: bash ab/ci/export.sh app/out/Hireleaf.xcarchive upload "$RUNNER_TEMP/upload"
+        run: |
+          set -eo pipefail
+          # First to a file on this runner: what Apple's certificate signed has to keep the iCloud entitlement. Only then to the store.
+          bash ab/ci/export.sh app/out/Hireleaf.xcarchive export "$RUNNER_TEMP/export"
+          rm -rf "$RUNNER_TEMP/ipa" && unzip -q "$RUNNER_TEMP"/export/*.ipa -d "$RUNNER_TEMP/ipa"
+          codesign -d --entitlements - --xml "$RUNNER_TEMP/ipa/Payload/Hireleaf.app" 2>/dev/null > "$RUNNER_TEMP/signed.plist"
+          grep -q ubiquity-kvstore-identifier "$RUNNER_TEMP/signed.plist" || { echo "error: the signed app lost the iCloud entitlement"; exit 1; }
+          rm -rf "$RUNNER_TEMP/export" "$RUNNER_TEMP/ipa"
+          bash ab/ci/export.sh app/out/Hireleaf.xcarchive upload "$RUNNER_TEMP/upload"
       - name: Sign check, nothing uploaded
         if: steps.mode.outputs.check == 'yes'
         env:
