@@ -68,6 +68,7 @@ jobs:
         run: |
           set -e
           sim=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')))")
+          xcrun simctl bootstatus "$sim" -b >/dev/null   # a cold start would eat the time of the first test
           only=$([ "$TESTS" = unit ] && echo "-only-testing:JollyringTests" || true)
           # ShopTests (StoreKitTest's local store) hangs on the hosted runners; the purchase is checked in TestFlight
           bash ../ab/ci/xc.sh test -project Jollyring.xcodeproj -scheme Jollyring -destination "id=$sim" $only -skip-testing:JollyringTests/ShopTests -test-timeouts-enabled YES -default-test-execution-time-allowance 120 -maximum-test-execution-time-allowance 300 \
