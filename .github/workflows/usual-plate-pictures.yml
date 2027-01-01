@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        screens: ["en dark", "de hu", "es fr"]
+        screens: ["en dark", "de hu", "es fr", "design", "small", "letters"]
     steps:
       - uses: actions/checkout@v4
         with: { path: ab, persist-credentials: false }
