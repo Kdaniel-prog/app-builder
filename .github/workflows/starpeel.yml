@@ -1,0 +1,87 @@
+# Starpeel (private repo Kdaniel-prog/starpeel): LOVE 11.5 + tools/ios/project.rb. Signed with Apple's cloud signing and sent to
+# App Store Connect; a compile check only when "upload" is off or the ASC_KEY, ASC_KEY_ID, ASC_ISSUER secrets are missing.
+# ads test: Google's test adverts, for TestFlight (tapping one's own live adverts can close the AdMob account);
+# ads live: our own advert units, for the build sent to review.
+# Build number: 1000 + this workflow's run number, or the "build" input.
+name: starpeel
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: "Branch, tag or commit of the game", default: main }
+      upload: { description: "Sign and upload to App Store Connect", type: boolean, default: true }
+      sign_check: { description: "With upload off: sign on the runner only, then delete (checks signing)", type: boolean, default: false }
+      ads: { description: "test (TestFlight) or live (review)", type: choice, options: [test, live], default: test }
+      version: { description: "Version shown in the App Store", default: "1.0" }
+      build: { description: "Build number (empty: 1000 + run number)", default: "" }
+permissions: { contents: read }
+concurrency: { group: starpeel, cancel-in-progress: false }
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      ADS: ${{ inputs.ads }}
+      VERSION: ${{ inputs.version }}
+      SP_TEAM: 3T3T788F3D
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: ab, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with:
+          repository: Kdaniel-prog/starpeel
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.DEPLOY_KEY_STARPEEL }}
+          persist-credentials: false
+          path: app
+      - id: mode
+        name: Mode
+        env:
+          UPLOAD: ${{ inputs.upload }}
+          SIGN_CHECK: ${{ inputs.sign_check }}
+          BUILD_IN: ${{ inputs.build }}
+          OFFSET: 1000
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER }}
+        run: bash ab/ci/mode.sh
+      - name: Xcode 26.6
+        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - name: Prepare the project
+        working-directory: app
+        run: |
+          set -e
+          [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || { echo "error: the version looks like 1.0 or 1.0.1"; exit 1; }
+          bash tools/ios/prepare.sh "$VERSION" "$BUILD"
+      - name: Archive, not signed yet
+        working-directory: app/build/love/platform/xcode
+        run: |
+          set -eo pipefail
+          config=$(ruby -rxcodeproj -e 'n = Xcodeproj::Project.open("love.xcodeproj").targets.find { |t| t.name == "love-ios" }.build_configurations.map(&:name); puts n.include?("Distribution") ? "Distribution" : "Release"')
+          # Signed only at the export, by Apple's cloud signing: every build machine would want a new development certificate.
+          bash "$GITHUB_WORKSPACE/ab/ci/xc.sh" archive -project love.xcodeproj -scheme love-ios -configuration "$config" -destination 'generic/platform=iOS' \
+            -archivePath out/Starpeel.xcarchive COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO
+          app=out/Starpeel.xcarchive/Products/Applications/Starpeel.app
+          nm -gU "$app/Starpeel" | grep -c ' _SP_'
+          unit=$(/usr/libexec/PlistBuddy -c 'Print SPRewardedUnit' "$app/Info.plist")
+          if [ "$ADS" = live ] && [[ -z "$unit" || "$unit" == *3940256099942544* ]]; then echo "error: a store build needs our own advert units"; exit 1; fi
+          # Google's frameworks arrive with Google's signature; the export signs again only what the app itself has signed.
+          for code in "$app"/Frameworks/*.framework "$app"; do [ ! -e "$code" ] || codesign -f -s - "$code"; done
+      - name: Sign and upload
+        if: steps.mode.outputs.sign == 'yes'
+        env:
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER }}
+        run: bash ab/ci/export.sh app/build/love/platform/xcode/out/Starpeel.xcarchive upload "$RUNNER_TEMP/upload"
+      - name: Sign check, nothing uploaded
+        if: steps.mode.outputs.check == 'yes'
+        env:
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER }}
+        run: |
+          set -eo pipefail
+          trap 'rm -rf "$RUNNER_TEMP/check"' EXIT
+          bash ab/ci/export.sh app/build/love/platform/xcode/out/Starpeel.xcarchive export "$RUNNER_TEMP/check"
+          ipa=$(ls "$RUNNER_TEMP"/check/*.ipa)
+          echo "signed .ipa made on the runner ($(( $(stat -f %z "$ipa") / 1048576 )) MB); it is deleted now"
