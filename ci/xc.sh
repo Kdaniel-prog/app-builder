@@ -5,6 +5,8 @@ set -uo pipefail
 log="$RUNNER_TEMP/xcodebuild-$(date +%s).log"
 if xcodebuild "$@" > "$log" 2>&1; then
   grep -E '^\*\* .* SUCCEEDED \*\*' "$log" || echo "xcodebuild finished"
+  # A test that only passed at its second try is named, so that it is not forgotten.
+  grep -E "Test Case .* failed|exceeded execution time" "$log" | sort -u | head -20
   echo "warnings: $(grep -c 'warning:' "$log" || true)"
 else
   echo "xcodebuild failed. Errors:"

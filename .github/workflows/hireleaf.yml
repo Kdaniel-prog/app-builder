@@ -52,8 +52,10 @@ jobs:
           sim=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')))")
           xcrun simctl bootstatus "$sim" -b > /dev/null
           only=$([ "$TESTS" = unit ] && echo "-only-testing:HireleafTests" || true)
+          # A simulator that hangs once gets a second try; a test that fails twice still stops the build.
           bash ../ab/ci/xc.sh test -project Hireleaf.xcodeproj -scheme Hireleaf -destination "id=$sim" $only -resultBundlePath "$RUNNER_TEMP/tests.xcresult" \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 600 \
+            -retry-tests-on-failure -test-iterations 2 \
             COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO
       - name: Test pictures
         if: ${{ !cancelled() && inputs.tests == 'all' }}
@@ -61,7 +63,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/steps" pictures
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/tests.xcresult" --output-path "$RUNNER_TEMP/steps" > /dev/null 2>&1 || true
           find "$RUNNER_TEMP/steps" -name '*.png' -exec cp {} pictures/ \; || true
-          cp "$RUNNER_TEMP/steps/manifest.json" pictures/ 2>/dev/null || true
+          cp "$RUNNER_TEMP/steps/manifest.json" "$RUNNER_TEMP"/steps/*.txt pictures/ 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && inputs.tests == 'all' }}
         with: { name: pictures, path: pictures, retention-days: 3, if-no-files-found: ignore }

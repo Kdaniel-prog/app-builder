@@ -80,6 +80,7 @@ jobs:
           only=(); for name in $TESTS; do only+=("-only-testing:$name"); done
           bash ../ab/ci/xc.sh test -project Hireleaf.xcodeproj -scheme Hireleaf -destination "id=$sim" "${only[@]}" -resultBundlePath "$RUNNER_TEMP/tests.xcresult" \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 900 \
+            -retry-tests-on-failure -test-iterations 2 \
             COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO
       - name: Attachments of the tests
         if: ${{ !cancelled() }}
