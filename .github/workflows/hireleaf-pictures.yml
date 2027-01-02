@@ -1,0 +1,89 @@
+# Hireleaf (private repo Kdaniel-prog/hireleaf): screens of the demo app from the simulator (tools/screens.sh of the app), and chosen tests.
+# Nothing is signed or uploaded. Logs and artifacts are public: xc.sh keeps the compiler's output out of the log, the artifacts hold only
+# screens, pages printed for an invented person and the attachments of the tests, and are kept for a day.
+name: hireleaf-pictures
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: "Branch, tag or commit of the app", default: main }
+      screens: { description: 'Sets of screens as a list, one machine each: ["big", "dark", "small", "languages", "store"]. Empty: none', default: '["big dark", "small", "languages", "store"]' }
+      tests: { description: 'Only these tests, with spaces between, for example "HireleafTests/PrintTests HireleafUITests". Empty: none', default: "" }
+permissions: { contents: read }
+jobs:
+  pictures:
+    if: inputs.screens != ''
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        screens: ${{ fromJSON(inputs.screens || '[""]') }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: ab, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with:
+          repository: Kdaniel-prog/hireleaf
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.DEPLOY_KEY_HIRELEAF }}
+          persist-credentials: false
+          path: app
+      - name: Xcode 26.6
+        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - name: Build for the simulator
+        working-directory: app
+        run: |
+          set -e
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install -q xcodegen && xcodegen -q
+          bash ../ab/ci/xc.sh build -project Hireleaf.xcodeproj -scheme Hireleaf -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath out ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO
+      - name: Pictures
+        working-directory: app
+        env:
+          SCREENS: ${{ matrix.screens }}
+        run: bash tools/screens.sh $SCREENS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-${{ strategy.job-index }}
+          path: |
+            app/*.png
+            app/dump
+          retention-days: 1
+          if-no-files-found: warn
+  tests:
+    if: inputs.tests != ''
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: ab, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with:
+          repository: Kdaniel-prog/hireleaf
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.DEPLOY_KEY_HIRELEAF }}
+          persist-credentials: false
+          path: app
+      - name: Xcode 26.6
+        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - name: Tests
+        working-directory: app
+        env:
+          TESTS: ${{ inputs.tests }}
+        run: |
+          set -e
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install -q xcodegen && xcodegen -q
+          sim=$(xcrun simctl create tests "iPhone 17 Pro")
+          xcrun simctl bootstatus "$sim" -b > /dev/null
+          only=(); for name in $TESTS; do only+=("-only-testing:$name"); done
+          bash ../ab/ci/xc.sh test -project Hireleaf.xcodeproj -scheme Hireleaf -destination "id=$sim" "${only[@]}" -resultBundlePath "$RUNNER_TEMP/tests.xcresult" \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 900 \
+            COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO
+      - name: Attachments of the tests
+        if: ${{ !cancelled() }}
+        run: xcrun xcresulttool export attachments --path "$RUNNER_TEMP/tests.xcresult" --output-path steps > /dev/null 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with: { name: steps, path: steps, retention-days: 1, if-no-files-found: ignore }
