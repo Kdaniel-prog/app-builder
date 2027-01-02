@@ -6,19 +6,19 @@ on:
   workflow_dispatch:
     inputs:
       ref: { description: "Branch, tag or commit of the app", default: main }
-      screens: { description: 'Sets of screens as a list, one machine each: ["big", "dark", "small", "languages", "store"]. Empty: none', default: '["big dark", "small", "languages", "store"]' }
+      screens: { description: 'Sets of screens as a list, one machine each: ["big", "dark", "small", "languages", "store"]. None: []', default: '["big dark", "small", "languages", "store"]' }
       tests: { description: 'Only these tests, with spaces between, for example "HireleafTests/PrintTests HireleafUITests". Empty: none', default: "" }
 permissions: { contents: read }
 jobs:
   pictures:
-    if: inputs.screens != ''
+    if: inputs.screens != '[]'
     runs-on: macos-26
     timeout-minutes: 60
     strategy:
       fail-fast: false
       max-parallel: 3
       matrix:
-        screens: ${{ fromJSON(inputs.screens || '[""]') }}
+        screens: ${{ fromJSON(inputs.screens) }}
     steps:
       - uses: actions/checkout@v4
         with: { path: ab, persist-credentials: false }
